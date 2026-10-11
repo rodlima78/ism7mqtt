@@ -36,6 +36,7 @@ namespace ism7mqtt.ISM7.Xml
         /// </summary>
         public virtual bool ProducesValue => true;
 
+        /// <summary>The value received, or null when the device reported that it has none.</summary>
         public abstract JsonValue GetValue();
 
         public abstract IEnumerable<InfoWrite> GetWrite(string value);
