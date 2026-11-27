@@ -33,6 +33,16 @@ namespace ism7mqtt
 
         public int StartupTimeout { get; set; } = 90;
 
+        /// <summary>
+        /// How long the TCP connect and the TLS handshake may take together. The handshake only reads, so without a
+        /// limit a module that accepts the connection and never answers would hold the client forever: nothing is sent
+        /// that could tell it the module has since rebooted.
+        /// </summary>
+        public TimeSpan ConnectTimeout { get; set; } = TimeSpan.FromSeconds(30);
+
+        /// <summary>How often a keepalive is sent; the module must have answered the previous one by then.</summary>
+        public TimeSpan KeepAliveInterval { get; set; } = TimeSpan.FromMinutes(1);
+
         private TimeSpan StartupTimeoutSpan => TimeSpan.FromSeconds(StartupTimeout);
 
         public bool EnableDebug { get; set; }
@@ -85,17 +95,34 @@ namespace ism7mqtt
                 var readPipeTask = ReadPipeAsync(_pipe.Reader, cancellationToken);
                 await AuthenticateAsync(password, cancellationToken);
                 var keepAlive = KeepAliveAsync(cancellationToken);
-                await Task.WhenAny(fillPipeTask, readPipeTask, keepAlive);
+                // Await the task that ended, so its exception (a missed keepalive, a broken pipe) reaches the caller
+                // instead of the client stopping without a word.
+                await await Task.WhenAny(fillPipeTask, readPipeTask, keepAlive);
             }
         }
 
         private async Task<Stream> ConnectAsync(CancellationToken cancellationToken)
         {
             var tcp = new TcpClient();
-            await tcp.ConnectAsync(_host, _config.TcpPort, cancellationToken);
-            var ssl = new Ism7SslStream(tcp.Client);
-            await ssl.AuthenticateAsClientAsync(cancellationToken);
-            return ssl;
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeoutCts.CancelAfter(ConnectTimeout);
+            try
+            {
+                await tcp.ConnectAsync(_host, _config.TcpPort, timeoutCts.Token);
+                var ssl = new Ism7SslStream(tcp.Client);
+                await ssl.AuthenticateAsClientAsync(timeoutCts.Token);
+                return ssl;
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                tcp.Dispose();
+                throw new TimeoutException($"No TLS connection to {_host}:{_config.TcpPort} within {ConnectTimeout.TotalSeconds} seconds");
+            }
+            catch
+            {
+                tcp.Dispose();
+                throw;
+            }
         }
 
         /// <summary>
@@ -701,9 +728,9 @@ namespace ism7mqtt
             short currentKeepAlive = 0;
             while (!cancellationToken.IsCancellationRequested)
             {
-                await Task.Delay(TimeSpan.FromMinutes(1), cancellationToken);
+                await Task.Delay(KeepAliveInterval, cancellationToken);
                 if (currentKeepAlive != _lastKeepAlive)
-                    throw new TimeoutException("No keepalive response within the last 60 seconds");
+                    throw new TimeoutException($"No keepalive response within the last {KeepAliveInterval.TotalSeconds} seconds");
                 currentKeepAlive++;
                 await SendAsync(new KeepAliveReq(currentKeepAlive), cancellationToken);
             }
