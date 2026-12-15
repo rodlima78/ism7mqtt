@@ -65,6 +65,14 @@ public sealed class FakeIsm7Server : IAsyncDisposable
     private readonly System.Collections.Concurrent.ConcurrentQueue<TelegramBundleReq> _pushRequests = new();
 
     /// <summary>
+    /// Every bundle request received, in arrival order, with the time since the server started.
+    /// </summary>
+    public IReadOnlyCollection<(TimeSpan At, TelegramBundleReq Request)> BundleRequests => _bundleRequests;
+
+    private readonly System.Collections.Concurrent.ConcurrentQueue<(TimeSpan, TelegramBundleReq)> _bundleRequests = new();
+    private readonly System.Diagnostics.Stopwatch _clock = System.Diagnostics.Stopwatch.StartNew();
+
+    /// <summary>
     /// Number of TCP connections accepted so far, including the ones closed because of rejectConnections.
     /// </summary>
     public int ConnectionCount => Volatile.Read(ref _connectionCount);
@@ -141,7 +149,30 @@ public sealed class FakeIsm7Server : IAsyncDisposable
                     break;
                 case PayloadType.TgrBundleReq:
                     var request = DeserializeXml<TelegramBundleReq>(body);
-                    if (request.TelegramBundleType == TelegramBundleType.pull)
+                    _bundleRequests.Enqueue((_clock.Elapsed, request));
+                    if (request.TelegramBundleType == TelegramBundleType.pull && request.TimeprogReadTelegrams is { Count: > 0 })
+                    {
+                        // a time programme read: every day comes back without a switching period
+                        await SendAsync(stream, PayloadType.TgrBundleResp, new TelegramBundleResp
+                        {
+                            Timestamp = DateTime.UtcNow.ToString("O"),
+                            GatewayId = request.GatewayId,
+                            BundleId = request.BundleId,
+                            State = TelegrResponseState.OK,
+                            TimeprogTelegrams = request.TimeprogReadTelegrams.Select(x => new TimeprogReadResp
+                            {
+                                Seq = x.Seq,
+                                BusAddress = x.BusAddress,
+                                State = TelegrResponseState.OK,
+                                HeatprogNumber = x.HeatprogNumber,
+                                ProgramType = x.ProgramType,
+                                HzkInstance = x.HzkInstance,
+                                DayOfWeek = x.DayOfWeek,
+                                Data = new string('F', 40),
+                            }).ToList(),
+                        });
+                    }
+                    else if (request.TelegramBundleType == TelegramBundleType.pull)
                     {
                         pullOrdinal++;
                         if (pullOrdinal != _dropPullBundleOrdinal)

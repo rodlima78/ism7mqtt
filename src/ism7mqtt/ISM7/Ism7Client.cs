@@ -52,10 +52,22 @@ namespace ism7mqtt
         public Func<Ism7Config, CancellationToken, Task> OnInitializationFinishedAsync { get; set; }
 
         /// <summary>
-        /// Time programmes cannot be subscribed to like info numbers, so they are read at start and again at this
-        /// interval. They only change when someone edits them.
+        /// Time programmes cannot be subscribed to like info numbers, so they are read in passes: every day of every
+        /// device once, then this long without a read. They only change when someone edits them.
         /// </summary>
         public TimeSpan TimeprogRefresh { get; set; } = TimeSpan.FromMinutes(15);
+
+        /// <summary>
+        /// How long after the initialization the first pass starts. The info number values and their subscriptions
+        /// come first: they do not depend on the time programmes.
+        /// </summary>
+        public TimeSpan TimeprogStartDelay { get; set; } = TimeSpan.FromMinutes(1);
+
+        /// <summary>
+        /// The pause between two time programme bundles of a pass. The ISM7 fetches each day from the bus and pushes no
+        /// value while it does, so a pass sent in one go silences every subscription for as long as it takes.
+        /// </summary>
+        public TimeSpan TimeprogPause { get; set; } = TimeSpan.FromSeconds(30);
 
         /// <summary>How long to wait for a time programme bundle before giving it up (it never stops the client).</summary>
         public TimeSpan TimeprogTimeout { get; set; } = TimeSpan.FromSeconds(30);
@@ -571,8 +583,6 @@ namespace ism7mqtt
             // Wait for the last pull response to be fully processed before subscribing.
             await WaitForBundleResponseAsync(semaphore, StartupTimeoutSpan, cancellationToken);
 
-            await PullTimeprogsAsync(busAddresses, cancellationToken);
-
             // Phase 2: send push subscribes after all pulls are complete. Some FW5.20 devices stop
             // responding if these arrive in parallel; SerializePushSubscribes opts into sending them
             // one at a time, waiting for each response, like the pull phase above. Defaults to false
@@ -654,10 +664,12 @@ namespace ism7mqtt
         {
             try
             {
+                if (!busAddresses.Any(x => _config.GetTimeprogBundlesForDevice(x).Any())) return;
+                await Task.Delay(TimeprogStartDelay, cancellationToken);
                 while (!cancellationToken.IsCancellationRequested)
                 {
-                    await Task.Delay(TimeprogRefresh, cancellationToken);
                     await PullTimeprogsAsync(busAddresses, cancellationToken);
+                    await Task.Delay(TimeprogRefresh, cancellationToken);
                 }
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -670,15 +682,19 @@ namespace ism7mqtt
         }
 
         /// <summary>
-        /// Reads every time programme day of the given devices, one bundle at a time. A bundle the ISM7 does not
-        /// answer in time is skipped, never fatal: the info number values do not depend on it.
+        /// One pass: reads every time programme day of the given devices, one bundle at a time with a pause between
+        /// two bundles. A bundle the ISM7 does not answer in time is skipped, never fatal: the info number values do
+        /// not depend on it.
         /// </summary>
         private async Task PullTimeprogsAsync(List<string> busAddresses, CancellationToken cancellationToken)
         {
+            var first = true;
             foreach (var busAddress in busAddresses)
             {
                 foreach (var reads in _config.GetTimeprogBundlesForDevice(busAddress))
                 {
+                    if (!first) await Task.Delay(TimeprogPause, cancellationToken);
+                    first = false;
                     await PullTimeprogBundleAsync(busAddress, reads, cancellationToken);
                 }
             }
