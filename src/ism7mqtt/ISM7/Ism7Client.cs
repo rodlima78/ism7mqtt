@@ -49,6 +49,9 @@ namespace ism7mqtt
         /// </summary>
         public bool IsConnected => _connected;
 
+        /// <summary>Offers the values that are published only on change (time programmes, fault lists) once more.</summary>
+        public void PublishHeldValuesAgain() => _config.PublishHeldValuesAgain();
+
         public Func<Ism7Config, CancellationToken, Task> OnInitializationFinishedAsync { get; set; }
 
         /// <summary>

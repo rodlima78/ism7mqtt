@@ -202,6 +202,9 @@ namespace ism7mqtt
                                     if (_haDiscovery is not null)
                                         await _haDiscovery.PublishDiscoveryInfo(token);
                                 }
+                                // what is published only on change goes out again with the next values: a
+                                // publish may have failed while the connection was down
+                                supervisor.Current?.PublishHeldValuesAgain();
                             }
                         };
                         await mqttConnection.ConnectAsync(cts.Token);

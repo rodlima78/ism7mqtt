@@ -27,6 +27,7 @@ namespace ism7mqtt.ISM7.Xml
             @"^\s*(-|((([01][0-9]|2[0-3]):[0-5][0-9]|24:00)-(([01][0-9]|2[0-3]):[0-5][0-9]|24:00))(\s*[;,]\s*(([01][0-9]|2[0-3]):[0-5][0-9]|24:00)-(([01][0-9]|2[0-3]):[0-5][0-9]|24:00)){0,2})?\s*$";
 
         private string _value;
+        private bool _pending;
 
         [XmlElement("DayOfWeek")]
         public byte DayOfWeek { get; set; }
@@ -80,7 +81,10 @@ namespace ism7mqtt.ISM7.Xml
                    response.DayOfWeek == DayOfWeek;
         }
 
-        /// <summary>Takes the response's data; returns false (and keeps the last value) when it is malformed.</summary>
+        /// <summary>
+        /// Takes the response's data; returns false (and keeps the last value) when it is malformed or says what
+        /// the last value already said, so that a refresh publishes only the days that changed.
+        /// </summary>
         public bool SetData(string hex)
         {
             byte[] data;
@@ -93,8 +97,17 @@ namespace ism7mqtt.ISM7.Xml
                 return false;
             }
             if (data.Length != DataLength) return false;
-            _value = Format(data);
+            var value = Format(data);
+            if (value == _value) return false;
+            _value = value;
+            _pending = true;
             return true;
+        }
+
+        /// <summary>Offers the value it holds for publishing once more, e.g. after the broker connection was lost.</summary>
+        public void PublishAgain()
+        {
+            if (_value is not null) _pending = true;
         }
 
         public static string Format(ReadOnlySpan<byte> data)
@@ -179,10 +192,12 @@ namespace ism7mqtt.ISM7.Xml
             };
         }
 
-        public override bool HasValue => _value is not null;
+        /// <summary>Whether a value waits to be published; reading it with <see cref="GetValue"/> ends the wait.</summary>
+        public override bool HasValue => _pending;
 
         public override JsonValue GetValue()
         {
+            _pending = false;
             return JsonValue.Create(_value);
         }
 

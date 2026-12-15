@@ -74,6 +74,32 @@ public class FaultTests
     }
 
     [Fact]
+    public void TheFaultList_IsPublishedOnce_AndAgainOnlyWhenItChangesOrOnRequest()
+    {
+        var cha = Cha();
+        cha.PublishHeldValuesAgain();
+        Assert.False(cha.HasValue);
+
+        Assert.True(cha.SetFaults(new[] { Entry(1, 12, true) }));
+        Assert.Equal(2, cha.MqttMessages.Count());
+        Assert.False(cha.HasValue);
+        Assert.Empty(cha.MqttMessages);
+
+        // the module repeats its list: nothing to publish
+        Assert.False(cha.SetFaults(new[] { Entry(1, 12, true) }));
+        Assert.False(cha.HasValue);
+
+        Assert.True(cha.SetFaults(new[] { Entry(1, 12, false, "01.02.2024 09:30:00") }));
+        Assert.Contains("Stoermeldung", cha.JsonMessage.Content.Select(x => x.Key));
+        Assert.False(cha.HasValue);
+        Assert.Null(cha.JsonMessage);
+
+        cha.PublishHeldValuesAgain();
+        Assert.True(cha.HasValue);
+        Assert.Equal(2, cha.MqttMessages.Count());
+    }
+
+    [Fact]
     public void DevicesTheModuleDoesNotMention_ReadKeine_AfterTheFirstAnswer()
     {
         var config = new Ism7Config(TestFixtures.WriteParameterFile("happy-path.json", 1), new Ism7Localizer("DEU"));

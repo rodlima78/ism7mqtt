@@ -82,4 +82,52 @@ public class TimeprogPacingTests
             File.Delete(parameterPath);
         }
     }
+
+    [Fact]
+    public async Task ARefreshThatReadsTheSameProgrammes_PublishesNothing()
+    {
+        // Two passes over the 14 days of Fixtures/timeprog-paced.json, the fake module answering the same data both
+        // times: every day is published once, by the first pass.
+        await using var server = new FakeIsm7Server(Respond);
+        var parameterPath = TestFixtures.WriteParameterFile("timeprog-paced.json", server.Port);
+        try
+        {
+            var published = new List<string>();
+            var client = new Ism7Client((config, _) =>
+                {
+                    lock (published) published.AddRange(config.MqttMessages.Select(x => x.Path));
+                    return Task.CompletedTask;
+                }, parameterPath, "127.0.0.1", new Ism7Localizer("DEU"))
+            {
+                Interval = 60,
+                StartupTimeout = 5,
+                TimeprogStartDelay = TimeSpan.FromMilliseconds(100),
+                TimeprogPause = TimeSpan.FromMilliseconds(50),
+                TimeprogRefresh = TimeSpan.FromMilliseconds(300),
+            };
+            int Days()
+            {
+                lock (published) return published.Count(x => x.Contains("Zeitprogramm"));
+            }
+
+            using var cts = new CancellationTokenSource();
+            var runTask = client.RunAsync("test-password", cts.Token);
+
+            var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(10);
+            while (server.BundleRequests.Count(IsTimeprogRead) < 4 && DateTime.UtcNow < deadline)
+            {
+                await Task.Delay(50);
+            }
+            Assert.True(server.BundleRequests.Count(IsTimeprogRead) >= 4, "the second pass never came");
+            await Task.Delay(200);
+            Assert.Equal(14, Days());
+
+            cts.Cancel();
+            await Task.WhenAny(runTask, Task.Delay(TimeSpan.FromSeconds(5)));
+        }
+        finally
+        {
+            File.Delete(parameterPath);
+        }
+    }
 }

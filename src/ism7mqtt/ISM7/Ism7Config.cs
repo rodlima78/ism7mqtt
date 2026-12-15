@@ -334,6 +334,18 @@ namespace ism7mqtt
 
         public IEnumerable<RunningDevice> Devices => _devices.SelectMany(x => x.Value);
 
+        /// <summary>
+        /// Values that are published only when they change (time programmes, fault lists) are offered once more,
+        /// for a broker that may have missed or lost them.
+        /// </summary>
+        public void PublishHeldValuesAgain()
+        {
+            foreach (var device in Devices)
+            {
+                device.PublishHeldValuesAgain();
+            }
+        }
+
         public IEnumerable<JsonMessage> JsonMessages => _devices.Values
             .SelectMany(x => x)
             .Where(x => x.HasValue)
@@ -374,7 +386,7 @@ namespace ism7mqtt
 
             public string WriteAddress { get; }
 
-            public bool HasValue => _parameter.Any(x => x.HasValue) || _faults is not null;
+            public bool HasValue => _parameter.Any(x => x.HasValue) || _faultsPending;
 
             public int DeviceTemplateId { get; init; }
 
@@ -389,6 +401,7 @@ namespace ism7mqtt
             private const int MaxFaults = 10;
 
             private List<FaultEntry> _faults;
+            private bool _faultsPending;
 
             public record FaultEntry(int Index, int Code, string Text, string Start, string Stop, bool Active)
             {
@@ -407,7 +420,17 @@ namespace ism7mqtt
                     .ToList();
                 if (_faults is not null && _faults.SequenceEqual(faults)) return false;
                 _faults = faults;
+                _faultsPending = true;
                 return true;
+            }
+
+            public void PublishHeldValuesAgain()
+            {
+                if (_faults is not null) _faultsPending = true;
+                foreach (var parameter in _parameter)
+                {
+                    parameter.Timeprog?.PublishAgain();
+                }
             }
 
             /// <summary>The active faults, e.g. "12 Kesselfühler defekt", or <see cref="NoActiveFault"/>.</summary>
@@ -544,10 +567,11 @@ namespace ism7mqtt
                         .Where(x => x.HasValue)
                         .Distinct()
                         .ToList();
-                    if (parameters.Count == 0 && _faults is null) return null;
+                    if (parameters.Count == 0 && !_faultsPending) return null;
                     var result = new JsonObject();
-                    if (_faults is not null)
+                    if (_faultsPending)
                     {
+                        _faultsPending = false;
                         result.Add(FaultTopic, ActiveFaultText);
                         result.Add(FaultListTopic, FaultListJson());
                     }
@@ -586,8 +610,9 @@ namespace ism7mqtt
                             yield return property;
                         }
                     }
-                    if (_faults is not null)
+                    if (_faultsPending)
                     {
+                        _faultsPending = false;
                         yield return new MqttMessage(FaultTopic, ActiveFaultText).AddPrefix(MqttTopic);
                         yield return new MqttMessage(FaultListTopic, JsonSerializer.Serialize(FaultListJson(), JsonContext.Default.JsonObject)).AddPrefix(MqttTopic);
                     }

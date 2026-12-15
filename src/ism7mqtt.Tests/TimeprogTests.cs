@@ -79,6 +79,32 @@ public class TimeprogTests
     }
 
     [Fact]
+    public void AValue_IsOfferedOnce_AndAgainOnlyWhenItChangesOrOnRequest()
+    {
+        var day = Day();
+        day.PublishAgain();
+        Assert.False(day.HasValue);
+
+        Assert.True(day.SetData(Hex((6 * 60, 22 * 60))));
+        Assert.True(day.HasValue);
+        Assert.Equal("06:00-22:00", day.GetValue().ToString());
+        Assert.False(day.HasValue);
+
+        // a refresh that reads the same periods is no change
+        Assert.False(day.SetData(Hex((6 * 60, 22 * 60))));
+        Assert.False(day.HasValue);
+
+        Assert.True(day.SetData(Hex((7 * 60, 22 * 60))));
+        Assert.True(day.HasValue);
+        Assert.Equal("07:00-22:00", day.GetValue().ToString());
+
+        day.PublishAgain();
+        Assert.True(day.HasValue);
+        Assert.Equal("07:00-22:00", day.GetValue().ToString());
+        Assert.False(day.HasValue);
+    }
+
+    [Fact]
     public void Clone_KeepsTheDayAndStartsEmpty()
     {
         var day = Day();
