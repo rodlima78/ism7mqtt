@@ -333,6 +333,53 @@ public class Ism7ClientStartupTests
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PushSubscribes_KeepTheFastInterval_SerializedOrNot(bool serialize)
+    {
+        // Fixtures/fast-parameter.json puts 270011 Heizkreispumpe (telegram 12409) in a bundle of its own with
+        // FastInterval 10. Its push subscribe must ask for that interval on either startup path; every other
+        // subscribe asks for the client's Interval.
+        await using var server = new FakeIsm7Server(request => RespondFromTable(request, HappyPathTelegrams));
+        var parameterPath = TestFixtures.WriteParameterFile("fast-parameter.json", server.Port);
+        try
+        {
+            var initFinished = new TaskCompletionSource<bool>();
+            var client = new Ism7Client((_, _) => Task.CompletedTask, parameterPath, "127.0.0.1", new Ism7Localizer("DEU"))
+            {
+                Interval = 60,
+                StartupTimeout = 5,
+                SerializePushSubscribes = serialize,
+                OnInitializationFinishedAsync = (_, _) =>
+                {
+                    initFinished.TrySetResult(true);
+                    return Task.CompletedTask;
+                }
+            };
+
+            using var cts = new CancellationTokenSource();
+            var runTask = client.RunAsync("test-password", cts.Token);
+
+            var completed = await Task.WhenAny(initFinished.Task, Task.Delay(TimeSpan.FromSeconds(10)));
+
+            cts.Cancel();
+            await Task.WhenAny(runTask, Task.Delay(TimeSpan.FromSeconds(5)));
+
+            Assert.Same(initFinished.Task, completed);
+            var subscribes = server.PushSubscribes;
+            Assert.Equal(2, subscribes.Count);
+            var fast = Assert.Single(subscribes, b => b.InfoReadTelegrams.Any(ir => ir.InfoNumber == 12409));
+            Assert.All(fast.InfoReadTelegrams, ir => Assert.Equal(10, ir.Intervall));
+            var slow = Assert.Single(subscribes, b => b.InfoReadTelegrams.All(ir => ir.InfoNumber != 12409));
+            Assert.All(slow.InfoReadTelegrams, ir => Assert.Equal(60, ir.Intervall));
+        }
+        finally
+        {
+            File.Delete(parameterPath);
+        }
+    }
+
     [Fact]
     public async Task InvalidLoginState_LogsErrorAndReturnsWithoutStartingUp()
     {

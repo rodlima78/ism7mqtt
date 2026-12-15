@@ -28,6 +28,7 @@ public sealed class FakeIsm7Server : IAsyncDisposable
     private readonly object _pushGate = new object();
     private bool _previousPushResponseSent = true;
     private readonly List<int> _prematurePushSubscribeOrdinals = new List<int>();
+    private readonly List<TelegramBundleReq> _pushSubscribes = new List<TelegramBundleReq>();
     private readonly Task _acceptTask;
     private TcpClient? _client;
     private SslStream? _sslStream;
@@ -53,6 +54,12 @@ public sealed class FakeIsm7Server : IAsyncDisposable
     /// this since it can't send bundle N+1 until it has fully received and dispatched bundle N's response.
     /// </summary>
     public IReadOnlyList<int> PrematurePushSubscribeOrdinals => _prematurePushSubscribeOrdinals;
+
+    /// <summary>Every push-subscribe bundle received on this connection, in order of arrival.</summary>
+    public IReadOnlyList<TelegramBundleReq> PushSubscribes
+    {
+        get { lock (_pushSubscribes) return _pushSubscribes.ToList(); }
+    }
 
     private async Task AcceptLoopAsync()
     {
@@ -104,6 +111,7 @@ public sealed class FakeIsm7Server : IAsyncDisposable
                     else if (request.TelegramBundleType == TelegramBundleType.push)
                     {
                         pushOrdinal++;
+                        lock (_pushSubscribes) _pushSubscribes.Add(request);
                         // the startup waits for an answer to every push subscribe
                         if (_pushResponseDelay is { } delay)
                         {
