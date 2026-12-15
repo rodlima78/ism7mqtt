@@ -92,6 +92,13 @@ namespace ism7mqtt
         private TimeSpan _writeQuietPeriod = TimeSpan.FromSeconds(1);
         private WriteCoalescer _coalescer = new WriteCoalescer(TimeSpan.FromSeconds(1));
 
+        /// <summary>
+        /// After a write is acknowledged its parameters are read back, once after each of these waits, so that a
+        /// control shows what the device holds without waiting for the push interval. More than one read, since the
+        /// module may still return the old value for some seconds after a write.
+        /// </summary>
+        public IReadOnlyList<TimeSpan> ReadBackDelays { get; set; } = new[] { TimeSpan.FromSeconds(3), TimeSpan.FromSeconds(7), TimeSpan.FromSeconds(20) };
+
         // Completed once every parameter has been read and subscribed: a write before that would find no parameter
         // to address and be dropped, so commands wait for it.
         private readonly TaskCompletionSource _initialized = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -310,8 +317,26 @@ namespace ism7mqtt
                 TelegramBundleType = TelegramBundleType.write,
                 InfoWriteTelegrams = writeRequests
             };
-            _dispatcher.SubscribeOnce(x=>x.MessageType == PayloadType.TgrBundleResp && ((TelegramBundleResp)x).BundleId == request.BundleId, OnWriteResponse);
+            _dispatcher.SubscribeOnce(x=>x.MessageType == PayloadType.TgrBundleResp && ((TelegramBundleResp)x).BundleId == request.BundleId, (r, c) =>
+            {
+                Detach(ReadBackAsync(writeRequests, c));
+                return OnWriteResponse(r, c);
+            });
             await SendAsync(request, cancellationToken);
+        }
+
+        private async Task ReadBackAsync(List<InfoWrite> writes, CancellationToken cancellationToken)
+        {
+            foreach (var delay in ReadBackDelays)
+            {
+                await Task.Delay(delay, cancellationToken);
+                foreach (var (busAddress, infoReads) in _config.GetReadRequest(writes))
+                {
+                    var bundleId = NextBundleId();
+                    _dispatcher.SubscribeOnce(x => x.MessageType == PayloadType.TgrBundleResp && ((TelegramBundleResp)x).BundleId == bundleId, OnPushResponseAsync);
+                    await SendReadsAsync(TelegramBundleType.pull, bundleId, busAddress, infoReads, null, cancellationToken);
+                }
+            }
         }
 
         private async Task OnWriteResponse(IResponse response, CancellationToken cancellationToken)
@@ -475,18 +500,24 @@ namespace ism7mqtt
             var interval = _config.GetBundleInterval(bundleId) ?? Interval;
             bundleId = NextBundleId();
             _dispatcher.Subscribe(x => x.MessageType == PayloadType.TgrBundleResp && ((TelegramBundleResp) x).BundleId == bundleId, OnPushResponseAsync);
+            await SendReadsAsync(TelegramBundleType.push, bundleId, busAddress, infoReads, interval, cancellationToken);
+        }
+
+        /// <summary>Sends one bundle of reads for a bus address: a pull, or with an interval a push subscription.</summary>
+        private ValueTask SendReadsAsync(TelegramBundleType type, string bundleId, string busAddress, List<InfoRead> infoReads, int? interval, CancellationToken cancellationToken)
+        {
             foreach (var infoRead in infoReads)
             {
                 infoRead.BusAddress = busAddress;
-                infoRead.Intervall = interval;
+                if (interval.HasValue) infoRead.Intervall = interval.Value;
                 infoRead.Seq = NextSequenceId();
             }
-            await SendAsync(new TelegramBundleReq
+            return SendAsync(new TelegramBundleReq
             {
                 AbortOnError = false,
                 BundleId = bundleId,
                 GatewayId = "1",
-                TelegramBundleType = TelegramBundleType.push,
+                TelegramBundleType = type,
                 InfoReadTelegrams = infoReads
             }, cancellationToken);
         }
@@ -502,20 +533,7 @@ namespace ism7mqtt
                 semaphore.Release();
                 return Task.CompletedTask;
             });
-            foreach (var infoRead in infoReads)
-            {
-                infoRead.BusAddress = busAddress;
-                infoRead.Intervall = interval;
-                infoRead.Seq = NextSequenceId();
-            }
-            await SendAsync(new TelegramBundleReq
-            {
-                AbortOnError = false,
-                BundleId = bundleId,
-                GatewayId = "1",
-                TelegramBundleType = TelegramBundleType.push,
-                InfoReadTelegrams = infoReads
-            }, cancellationToken);
+            await SendReadsAsync(TelegramBundleType.push, bundleId, busAddress, infoReads, interval, cancellationToken);
         }
 
         private async Task OnPushResponseAsync(IResponse response, CancellationToken cancellationToken)
@@ -565,21 +583,8 @@ namespace ism7mqtt
                         }
                     );
 
-                    foreach (var infoRead in infoReads)
-                    {
-                        infoRead.BusAddress = busAddress;
-                        infoRead.Seq = NextSequenceId();
-                    }
-
                     await WaitForBundleResponseAsync(semaphore, StartupTimeoutSpan, cancellationToken);
-                    await SendAsync(new TelegramBundleReq
-                    {
-                        AbortOnError = false,
-                        BundleId = bundleId,
-                        GatewayId = "1",
-                        TelegramBundleType = TelegramBundleType.pull,
-                        InfoReadTelegrams = infoReads
-                    }, cancellationToken);
+                    await SendReadsAsync(TelegramBundleType.pull, bundleId, busAddress, infoReads, null, cancellationToken);
                 }
             }
 

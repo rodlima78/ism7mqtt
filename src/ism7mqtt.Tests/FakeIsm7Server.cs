@@ -199,7 +199,27 @@ public sealed class FakeIsm7Server : IAsyncDisposable
                             await SendAsync(stream, PayloadType.TgrBundleResp, BuildBundleResp(request, new List<InfonumberReadResp>()));
                         }
                     }
-                    // write bundles and keep-alives are not needed by the current test cases.
+                    else if (request.TelegramBundleType == TelegramBundleType.write && request.InfoWriteTelegrams is { Count: > 0 })
+                    {
+                        // a write is acknowledged with the data written
+                        await SendAsync(stream, PayloadType.TgrBundleResp, new TelegramBundleResp
+                        {
+                            Timestamp = DateTime.UtcNow.ToString("O"),
+                            GatewayId = request.GatewayId,
+                            BundleId = request.BundleId,
+                            State = TelegrResponseState.OK,
+                            WriteTelegrams = request.InfoWriteTelegrams.Select(x => new InfonumberWriteResp
+                            {
+                                Seq = x.Seq,
+                                BusAddress = x.BusAddress,
+                                State = TelegrResponseState.OK,
+                                InfoNumber = x.InfoNumber,
+                                DBLow = x.DBLow,
+                                DBHigh = x.DBHigh,
+                            }).ToList(),
+                        });
+                    }
+                    // time programme writes and keep-alives are not needed by the current test cases.
                     break;
             }
         }

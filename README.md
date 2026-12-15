@@ -218,7 +218,7 @@ Sending MQTT messages in order to set values involves using a general structure 
 > [!NOTE]
 > Please be aware that not all properties are writable. The ism7mqtt software attempts to validate whether a property can be set, but this may not always be accurate.
 
-A write is sent one second after the last command for the same property, so a burst of commands (a button pressed many times) becomes a single write with the last value. Commands that arrive while ism7mqtt is still reading the parameters at start wait until it has finished. A write the ism7 refuses is logged, and the connection stays up.
+A write is sent one second after the last command for the same property, so a burst of commands (a button pressed many times) becomes a single write with the last value. Commands that arrive while ism7mqtt is still reading the parameters at start wait until it has finished. A write the ism7 refuses is logged, and the connection stays up. After the ism7 acknowledged a write, the written properties are read back 3, 10 and 30 seconds later, so a control shows what the device holds without waiting for the push interval.
 
 Use this topic to send **JSON data**:
 ```txt

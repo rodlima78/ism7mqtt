@@ -255,6 +255,14 @@ namespace ism7mqtt
             return Array.Empty<InfoWrite>();
         }
 
+        /// <summary>The reads, per read bus address, of the parameters these writes set.</summary>
+        public IEnumerable<(string busAddress, List<InfoRead> infoReads)> GetReadRequest(IReadOnlyCollection<InfoWrite> writes)
+        {
+            return _devices
+                .Select(x => ($"0x{x.Key:X2}", x.Value.SelectMany(d => d.GetReadRequest(writes)).ToList()))
+                .Where(x => x.Item2.Count > 0);
+        }
+
         /// <exception cref="FormatException">The value is not a valid day.</exception>
         public IEnumerable<TimeprogWrite> GetTimeprogWriteRequest(string mqttTopic, ReadOnlyMemory<string> propertyParts, string value)
         {
@@ -486,6 +494,15 @@ namespace ism7mqtt
 
             public IEnumerable<RunningParameter> Parameters => _parameter;
 
+            /// <summary>The reads of this device's parameters that these writes set.</summary>
+            public IEnumerable<InfoRead> GetReadRequest(IReadOnlyCollection<InfoWrite> writes)
+            {
+                return _parameter
+                    .Distinct()
+                    .Where(p => writes.Any(w => w.BusAddress == WriteAddress && p.CanProcess(w.InfoNumber)))
+                    .SelectMany(p => p.InfoReads);
+            }
+
             public void ProcessReadDatapoint(ushort telegram, int? service, byte low, byte high)
             {
                 ProcessDatapoint(telegram, service, low, high, false);
@@ -691,9 +708,11 @@ namespace ism7mqtt
                         if (_converter.ServiceReadNumber != service.Value) return;
                     }
                 }
-                if (!_converter.CanProcess(telegram)) return;
+                if (!CanProcess(telegram)) return;
                 _converter.AddTelegram(telegram, low, high);
             }
+
+            public bool CanProcess(ushort telegram) => _converter.CanProcess(telegram);
 
             public IEnumerable<InfoWrite> GetWriteRequest(ReadOnlyMemory<string> propertyParts, string value)
             {
