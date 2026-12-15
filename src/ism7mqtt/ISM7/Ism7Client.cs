@@ -108,6 +108,8 @@ namespace ism7mqtt
                     // stop the remaining work of this connection (keep-alive, handlers, reads) before the
                     // stream is disposed, so nothing keeps running once the caller reconnects
                     _connected = false;
+                    // a command still waiting for the initialization would wait forever: this client is not reused
+                    _initialized.TrySetCanceled();
                     connectionCts.Cancel();
                     await Task.WhenAll(fillPipeTask, readPipeTask);
                 }
@@ -241,7 +243,7 @@ namespace ism7mqtt
                 var writes = timeprogWrites.Skip(i).Take(Ism7Config.TimeprogBundleSize).ToList();
                 foreach (var write in writes)
                 {
-                    write.Seq = $"D;{IdGenerator.GetNextSequenceId()}";
+                    write.Seq = $"D;{_config.Ids.GetNextSequenceId()}";
                 }
                 var request = new TelegramBundleReq
                 {
@@ -717,7 +719,7 @@ namespace ism7mqtt
             foreach (var read in reads)
             {
                 read.BusAddress = busAddress;
-                read.Seq = $"D;{IdGenerator.GetNextSequenceId()}";
+                read.Seq = $"D;{_config.Ids.GetNextSequenceId()}";
             }
             await SendAsync(new TelegramBundleReq
             {
